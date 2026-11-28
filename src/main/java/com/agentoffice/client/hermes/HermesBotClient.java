@@ -104,6 +104,14 @@ public class HermesBotClient {
         return call("POST", "/profiles/" + name + "/runs", mapper.createObjectNode().put("runId", runId).put("prompt", prompt));
     }
 
+    /**
+     * Đọc văn bản thành audio qua máy GPU: hermes_admin chạy pipeline TTS bằng code, không qua LLM. Theo dõi bằng run(runId)
+     * như startRun; khi xong, output là đường dẫn file .wav trên máy Hermes. Gửi lại cùng runId thì nhận run cũ.
+     */
+    public JsonNode startTts(String runId, String lang, String text) {
+        return call("POST", "/pipelines/tts", mapper.createObjectNode().put("runId", runId).put("lang", lang).put("text", text));
+    }
+
     /** status: queued|running|succeeded|failed|timeout|cancelled, kèm output, error, tokens. */
     public JsonNode run(String runId) { return call("GET", "/runs/" + runId, null); }
 

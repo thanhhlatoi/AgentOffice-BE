@@ -98,13 +98,18 @@ agentoffice:
     fake-delay-ms: 30
     poll-ms: 2000
     max-wait-seconds: 7200       # gồm cả thời gian xếp hàng trên máy Hermes
-  publish:                      # công khai video trên máy Windows bằng lenlich; trống = tắt
-    lenlich-dir: ${LENLICH_DIR:}
-    python: ${LENLICH_PYTHON:}
+  publish:                      # công khai video trên máy Windows: qua app Profile YTB (cổng control.sock)
     channel-bot: ${HERMES_CHANNEL_BOT:}   # bot quản lý kênh của trang Kênh
   report:
     enabled: ${DAILY_REPORT:false}   # báo cáo tiến độ 8h, 17h giờ Việt Nam
     bot: ${HERMES_REPORT_BOT:}
+  pipeline:                     # chuỗi tự nối: Biên tập -> Kiểm duyệt -> Dịch -> Lồng tiếng
+    enabled: ${PIPELINE:true}
+    max-revisions: 2            # Kiểm duyệt từ chối thì trả về Biên tập sửa, tối đa số lần này
+    writer: Biên tập
+    reviewer: Kiểm duyệt Claude
+    translator: Dịch thuật
+    voice: Lồng tiếng TTS
   security:
     enabled: true
     api-key: ${AGENTOFFICE_API_KEY:}   # header X-Api-Key, ≥16 ký tự; trống = từ chối mọi request
