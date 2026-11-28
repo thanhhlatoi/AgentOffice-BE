@@ -9,6 +9,7 @@ import com.agentoffice.exception.AppException;
 import com.agentoffice.exception.ErrorCode;
 import com.agentoffice.exception.NotFoundException;
 import com.agentoffice.repository.agent.AgentRepository;
+import com.agentoffice.service.usage.HermesUsageRecorder;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Duration;
 import org.slf4j.Logger;
@@ -23,7 +24,8 @@ import org.springframework.stereotype.Component;
  * Bật bằng agentoffice.runner.type=hermes.
  * Chế độ này bỏ qua phê duyệt của Hermes, nên hermes_admin.py chỉ cấp toolset không đụng tới máy (xem HERMES_RUN_TOOLSETS);
  * tool có rủi ro phải đi qua ToolGateway của BE, chưa nối vào runner này.
- * ponytail: chi phí không qua MeteredLlmClient nên chưa bị BudgetGuard chặn; số token chỉ cộng vào goal.
+ * Chi phí: bot gọi model cloud qua 9Router, không qua MeteredLlmClient. Khi run kết thúc, HermesUsageRecorder ghi usage_record
+ * (theo agent/task/goal/dự án/phòng ban) và cộng vào ngân sách. ponytail: chỉ cộng sau khi chạy xong nên chưa CHẶN trước được.
  */
 @Component
 @ConditionalOnProperty(name = "agentoffice.runner.type", havingValue = "hermes")
@@ -31,16 +33,22 @@ public class HermesAgentRunner implements AgentRunner {
     private static final Logger log = LoggerFactory.getLogger(HermesAgentRunner.class);
     private static final int MAX_POLL_FAILURES = 5;
 
+    /** Bot có tên bắt đầu bằng tiền tố này đọc văn bản thành audio bằng code (hermes_admin /pipelines/tts), không chạy LLM. Để trống thì tắt. */
+    @Value("${agentoffice.runner.tts-bot-prefix:long-tieng-tts}")
+    private String ttsBotPrefix = "long-tieng-tts";
+
     private final HermesBotClient hermes;
     private final AgentRepository agents;
+    private final HermesUsageRecorder usage;
     private final long pollMs;
     private final Duration maxWait;
 
-    public HermesAgentRunner(HermesBotClient hermes, AgentRepository agents,
+    public HermesAgentRunner(HermesBotClient hermes, AgentRepository agents, HermesUsageRecorder usage,
                              @Value("${agentoffice.runner.poll-ms:2000}") long pollMs,
                              @Value("${agentoffice.runner.max-wait-seconds:7200}") long maxWaitSeconds) {
         this.hermes = hermes;
         this.agents = agents;
+        this.usage = usage;
         this.pollMs = pollMs;
         this.maxWait = Duration.ofSeconds(maxWaitSeconds);
     }
@@ -53,8 +61,15 @@ public class HermesAgentRunner implements AgentRunner {
         if (ctx.cancelRequested().getAsBoolean()) return RunResult.cancelled();
         // Cùng lượt thử thì cùng runId: BE restart giữa chừng sẽ theo dõi tiếp run cũ, không chạy trùng
         String runId = ctx.taskId() + "-" + ctx.attempts();
+        log.info("giao run {} cho bot Hermes '{}' (lượt thử {})", runId, bot, ctx.attempts());
         try {
-            hermes.startRun(bot, runId, prompt(ctx.title(), ctx.input()));
+            if (isTtsBot(bot)) {
+                Tts t = tts(ctx.input());
+                if (t.text().isEmpty()) return RunResult.failed("Task lồng tiếng cần văn bản trong input (dòng đầu có thể là \"lang: vi\")");
+                hermes.startTts(runId, t.lang(), t.text());
+            } else {
+                hermes.startRun(bot, runId, prompt(ctx.title(), ctx.input()));
+            }
         } catch (NotFoundException e) {
             return RunResult.failed("Bot '" + bot + "' không còn trên Hermes");
         } catch (AppException e) {
@@ -65,8 +80,10 @@ public class HermesAgentRunner implements AgentRunner {
     }
 
     private RunResult follow(String runId, TaskContext ctx) {
-        long deadline = System.nanoTime() + maxWait.toNanos();
+        long startedAt = System.nanoTime();
+        long deadline = startedAt + maxWait.toNanos();
         int failures = 0;
+        String lastStatus = null;
         while (true) {
             try {
                 Thread.sleep(pollMs);
@@ -90,11 +107,22 @@ public class HermesAgentRunner implements AgentRunner {
             } catch (NotFoundException e) {
                 return RunResult.retryable("Máy Hermes không còn run này (dịch vụ vừa khởi động lại)");
             } catch (AppException e) {
+                log.warn("hỏi trạng thái run {} lỗi ({}/{}): {}", runId, failures + 1, MAX_POLL_FAILURES, e.getMessage());
                 if (++failures >= MAX_POLL_FAILURES) return RunResult.retryable(e.getMessage());
                 continue;
             }
+            String status = run.path("status").asText("");
+            if (!status.equals(lastStatus)) {
+                log.debug("run {} trạng thái {}", runId, status);   // chỉ log khi đổi, không log mỗi lần hỏi
+                lastStatus = status;
+            }
             RunResult done = result(run);
-            if (done != null) return done;
+            if (done != null) {
+                long elapsed = System.nanoTime() - startedAt;
+                log.info("run {} kết thúc: {} sau {} giây", runId, status, elapsed / 1_000_000_000);
+                usage.record(ctx, runId, run, elapsed / 1_000_000);      // tiền đã tiêu dù run lỗi/timeout: vẫn ghi
+                return done;
+            }
         }
     }
 
@@ -116,6 +144,25 @@ public class HermesAgentRunner implements AgentRunner {
         } catch (AppException e) {
             log.warn("Không dừng được run {} trên Hermes: {}", runId, e.getMessage());
         }
+    }
+
+    private boolean isTtsBot(String bot) { return !ttsBotPrefix.isBlank() && bot.startsWith(ttsBotPrefix); }
+
+    record Tts(String lang, String text) {}
+
+    private static final java.util.regex.Pattern LANG_LINE =
+            java.util.regex.Pattern.compile("^lang:\\s*([a-z]{2,3})[ \\t]*(\\r?\\n|$)", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /** Đầu vào task lồng tiếng: dòng đầu có thể là "lang: vi" (mặc định vi), phần còn lại là văn bản cần đọc. */
+    static Tts tts(String input) {
+        String in = input == null ? "" : input.strip();
+        String lang = "vi";
+        java.util.regex.Matcher m = LANG_LINE.matcher(in);
+        if (m.find()) {
+            lang = m.group(1).toLowerCase(java.util.Locale.ROOT);
+            in = in.substring(m.end()).strip();
+        }
+        return new Tts(lang, in);
     }
 
     static String prompt(String title, String input) {

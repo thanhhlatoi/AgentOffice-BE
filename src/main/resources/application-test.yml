@@ -5,6 +5,8 @@ spring:
       maximum-pool-size: 6      # nhiều context test được cache cùng lúc: giữ pool nhỏ
 
 agentoffice:
+  redis:
+    enabled: false
   scheduler:
     enabled: false              # test tự gọi tick() cho tất định
   approval:

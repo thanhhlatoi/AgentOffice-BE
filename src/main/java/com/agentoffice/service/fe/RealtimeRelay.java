@@ -151,6 +151,21 @@ public class RealtimeRelay {
                     throw new IllegalStateException("payload model.health_changed hỏng", ex);
                 }
             }
+            case EventTypes.KARMA_PROGRESS -> {
+                // Tiến độ pipeline KarmaStoryAI: FE gộp vào danh sách truyện (realtime/dispatch.ts). Giữ nguyên payload, bỏ occurredAt → "at".
+                try {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("type", "karma.progress");
+                    com.fasterxml.jackson.databind.JsonNode p = mapper.readTree(e.getPayload());
+                    p.fields().forEachRemaining(f -> {
+                        if (!"occurredAt".equals(f.getKey()) && !f.getValue().isNull()) m.put(f.getKey(), mapper.convertValue(f.getValue(), Object.class));
+                    });
+                    m.put("at", p.path("occurredAt").asText(Instant.now().toString()));
+                    out.add(m);
+                } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+                    throw new IllegalStateException("payload karma.progress hỏng", ex);
+                }
+            }
             default -> { /* project.*, budget.*, usage.*: FE chưa nối phần này với BE, vẫn dùng mock */ }
         }
         return out;

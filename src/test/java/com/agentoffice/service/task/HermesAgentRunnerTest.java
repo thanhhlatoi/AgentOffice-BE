@@ -108,4 +108,15 @@ class HermesAgentRunnerTest {
         assertThat(HermesAgentRunner.prompt("T", "  ")).isEqualTo("T");
         assertThat(HermesAgentRunner.prompt("T", " x ")).isEqualTo("T\n\nx");
     }
+
+    @Test
+    void ttsInputParsesLangHeaderAndKeepsTextVerbatim() {
+        var t = HermesAgentRunner.tts("lang: es\nHola.\n[pause 1.5]\n[sfx go_cua]");
+        assertThat(t.lang()).isEqualTo("es");
+        assertThat(t.text()).isEqualTo("Hola.\n[pause 1.5]\n[sfx go_cua]");     // không còn câu hướng dẫn để đọc to
+        assertThat(HermesAgentRunner.tts("LANG: DE \nHallo").lang()).isEqualTo("de");
+        assertThat(HermesAgentRunner.tts("Xin chào").lang()).isEqualTo("vi");         // mặc định
+        assertThat(HermesAgentRunner.tts("  ").text()).isEmpty();
+        assertThat(HermesAgentRunner.tts(null).text()).isEmpty();
+    }
 }
